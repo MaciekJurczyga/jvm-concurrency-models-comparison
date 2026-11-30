@@ -3,8 +3,13 @@ package pl.agh.jcmc.mvc;
 import static org.assertj.core.api.Assertions.assertThat;
 import static pl.agh.jcmc.mvc.HttpTestSupport.get;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.ServerSocket;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalManagementPort;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -16,14 +21,28 @@ import org.springframework.test.context.DynamicPropertySource;
 class VirtualProfileTest {
 
     static final StubUpstream UPSTREAM = StubUpstream.start();
+    static final int MANAGEMENT_PORT = freePort();
 
     @DynamicPropertySource
     static void upstream(DynamicPropertyRegistry registry) {
         registry.add("app.upstream-url", UPSTREAM::url);
+        // A fixed port: Tomcat names a random-port connector "http-nio-auto-N", which hides which server a thread serves.
+        registry.add("management.server.port", () -> MANAGEMENT_PORT);
+    }
+
+    static int freePort() {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            return socket.getLocalPort();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     @LocalServerPort
     int port;
+
+    @LocalManagementPort
+    int managementPort;
 
     @Test
     void requestsRunOnVirtualThreads() {
@@ -38,6 +57,21 @@ class VirtualProfileTest {
 
     @Test
     void prometheusCarriesModelTag() {
-        assertThat(get(port, "/actuator/prometheus").getBody()).contains("model=\"virtual\"");
+        assertThat(get(managementPort, "/actuator/prometheus").getBody()).contains("model=\"virtual\"");
+    }
+
+    // Scrapes must not queue in the virtual-thread scheduler behind CPU-bound requests (DECISIONS.md, D22): the
+    // management connector keeps a platform-thread executor, whose threads are named after its port.
+    @Test
+    void managementServerRunsOnPlatformThreads() {
+        get(managementPort, "/actuator/health");
+        assertThat(Thread.getAllStackTraces().keySet()).extracting(Thread::getName)
+                .anyMatch(name -> name.startsWith("http-nio-" + managementPort + "-exec-"));
+    }
+
+    @Test
+    void exposesVirtualSchedulerQueueMetric() {
+        assertThat(get(managementPort, "/actuator/prometheus").getBody())
+                .contains("jvm_threads_virtual_queued").contains("jvm_threads_virtual_mounted");
     }
 }

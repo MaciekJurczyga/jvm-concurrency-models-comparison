@@ -1,5 +1,7 @@
 # Experiment matrix for runner/run_matrix.py. A copy is stored with every series (results/README.md).
-# All rates, VU budgets and phase lengths below are PLACEHOLDERS until the pilot (E7) calibrates them.
+# S1 ranges and S2 rates/budgets from the E7 pilots (DECISIONS.md, D21).
+# VU budgets are fixed per test and identical for all models (PRE_VUS = MAX_VUS): every preallocated VU keeps its own
+# keep-alive connection, so the budget also sets the number of connections to the SUT (DECISIONS.md, D19, D20).
 # Override any value without editing this file: run_matrix.py --set tests.s1-io.params.MAX_RATE=500
 
 models: [platform, virtual, reactive]   # = infra/models/<model>.env
@@ -7,13 +9,23 @@ reps: 5                                 # plan section 6
 cooldown_s: 60                          # pause between runs (laptop thermals, plan section 3)
 java_opts: ""                           # passed to the SUT as JAVA_OPTS; OOM behaviour is open (DECISIONS.md, D6)
 
+# Where the services run. Default: everything on the local Docker daemon with infra/docker-compose.yml.
+# runner/gcp.yaml points each host role at a Docker context instead (DECISIONS.md, D23).
+infra:
+  compose_file: infra/docker-compose.yml
+  contexts: {sut: null, dep: null, load: null}
+  prometheus_url: http://127.0.0.1:9090
+
 k6:
   request_timeout: 10s                  # timed-out requests count as errors (plan section 5)
-  # Per-request CSV (~13 rows per request) is large and costs k6 CPU; check k6 headroom in the pilot (E7).
-  raw_csv: true
+  # Off: per-request CSV distorted client p99 at high rates (6000/s: 207 vs 113 ms) and grows to GBs; per-window
+  # percentiles come from Prometheus native histograms (DECISIONS.md, D19, D20).
+  raw_csv: false
 
 validation:
-  max_dropped_iterations: 0
+  # Relative limit: k6 drops ~100-300 iterations at the start of every high-rate phase (D19). Tests with
+  # dropped_check: per_step (S1) skip it; there drops count only up to the saturation step, checked in analysis (D20).
+  max_dropped_fraction: 0.001
   # docker stats CPU % is relative to one CPU; k6 has cpuset 6-9 (4 CPUs), so 320 % = 80 % of its CPUs (plan section 3).
   k6_cpu_p95_max_pct: 320
 
@@ -24,22 +36,33 @@ tests:
     script: s1_baseline.js
     endpoint: /io
     warmup: {rate: 200, duration_s: 60}
-    params: {START_RATE: 100, STEP_RATE: 100, MAX_RATE: 2000, STEP_DURATION_S: 60, PRE_VUS: 100, MAX_VUS: 5000}
+    dropped_check: per_step
+    # Upper end = load generator limit (~6000/s, D19, D21), not the SUT's.
+    params: {START_RATE: 500, STEP_RATE: 500, MAX_RATE: 6000, STEP_DURATION_S: 30, PRE_VUS: 3000, MAX_VUS: 3000}
   s1-cpu:
     script: s1_baseline.js
     endpoint: /cpu
     warmup: {rate: 20, duration_s: 60}
-    params: {START_RATE: 10, STEP_RATE: 10, MAX_RATE: 200, STEP_DURATION_S: 60, PRE_VUS: 50, MAX_VUS: 3000}
+    dropped_check: per_step
+    params: {START_RATE: 30, STEP_RATE: 5, MAX_RATE: 75, STEP_DURATION_S: 30, PRE_VUS: 1000, MAX_VUS: 1000}
   s2-io:
     script: s2_flood.js
     endpoint: /io
     warmup: {rate: 200, duration_s: 60}
-    params: {NORMAL_RATE: 500, FLOOD_RATE: 4000, BEFORE_S: 60, FLOOD_S: 120, AFTER_S: 180, PRE_VUS: 200, MAX_VUS: 20000}
+    dropped_check: before_phase
+    # Flood VUs + both normal pools stay below Tomcat max-connections 8192 (one connection per VU, D19 item 6);
+    # flood x timeout (50000 VUs) is out of k6's reach, so flood drops count as unserved requests (D21).
+    params: {NORMAL_RATE: 1000, FLOOD_RATE: 5000, BEFORE_S: 60, FLOOD_S: 120, AFTER_S: 180,
+             PRE_VUS: 5000, MAX_VUS: 5000, NORMAL_PRE_VUS: 1500, NORMAL_MAX_VUS: 1500}
   s2-cpu:
     script: s2_flood.js
     endpoint: /cpu
     warmup: {rate: 20, duration_s: 60}
-    params: {NORMAL_RATE: 25, FLOOD_RATE: 200, BEFORE_S: 60, FLOOD_S: 120, AFTER_S: 180, PRE_VUS: 50, MAX_VUS: 3000}
+    dropped_check: before_phase
+    # Budgets >= rate x request timeout: a fully open model, overload shows as timeouts, not drops (D21).
+    # Shorter flood, longer after: MVC keeps computing timed-out requests, so the backlog drains for minutes (D22).
+    params: {NORMAL_RATE: 25, FLOOD_RATE: 120, BEFORE_S: 60, FLOOD_S: 60, AFTER_S: 300,
+             PRE_VUS: 1500, MAX_VUS: 1500, NORMAL_PRE_VUS: 300, NORMAL_MAX_VUS: 300}
 
 # Exported per run with query_range (step 1 s) into prom/<name>.csv. $testid is replaced by "<series_id>/<run_id>".
 prometheus:
@@ -51,6 +74,8 @@ prometheus:
     k6_p50: histogram_quantile(0.50, sum(rate(k6_http_req_duration_seconds{testid="$testid"}[5s])))
     k6_p95: histogram_quantile(0.95, sum(rate(k6_http_req_duration_seconds{testid="$testid"}[5s])))
     k6_p99: histogram_quantile(0.99, sum(rate(k6_http_req_duration_seconds{testid="$testid"}[5s])))
+    # S2: after-phase p99 without the flood's last slow responses (they finish during gracefulStop)
+    k6_p99_by_phase: histogram_quantile(0.99, sum by (phase) (rate(k6_http_req_duration_seconds{testid="$testid"}[5s])))
     k6_vus: sum(k6_vus{testid="$testid"})
     k6_dropped_iterations: sum(k6_dropped_iterations_total{testid="$testid"})
     # server side (SUT)
@@ -62,9 +87,13 @@ prometheus:
     sut_threads_live: jvm_threads_live_threads{job="sut"}
     sut_threads_states: jvm_threads_states_threads{job="sut"}
     sut_inflight_requests: sum(http_server_requests_active_seconds_count{job="sut"})
+    # MVC only: requests waiting for a carrier are not in-flight yet in the metric above (D22)
+    sut_vt_queued: jvm_threads_virtual_queued{job="sut"}
+    sut_vt_mounted: jvm_threads_virtual_mounted{job="sut"}
     sut_rps_by_status: sum by (uri, status) (rate(http_server_requests_seconds_count{job="sut", uri=~"/io|/cpu"}[5s]))
-    sut_tomcat_busy_threads: tomcat_threads_busy_threads{job="sut"}
-    sut_tomcat_connections: tomcat_connections_current_connections{job="sut"}
+    # name="http-nio-8080": the request connector only; the management server (8081) has its own (D20).
+    sut_tomcat_busy_threads: tomcat_threads_busy_threads{job="sut", name="http-nio-8080"}
+    sut_tomcat_connections: tomcat_connections_current_connections{job="sut", name="http-nio-8080"}
     sut_executor_queued: executor_queued_tasks{job="sut"}
     sut_executor_active: executor_active_threads{job="sut"}
     # dependency: must stay at its configured delay, otherwise it was the bottleneck (plan section 4)

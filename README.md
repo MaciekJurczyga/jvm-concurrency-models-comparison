@@ -49,7 +49,7 @@ docker compose -f infra/docker-compose.yml down       # down / ps / logs work wi
 `up` needs `--env-file infra/models/<model>.env` (`--env-file` and `-f` go **before** the subcommand); without it the SUT build stops with an explicit error (DECISIONS.md, D16).
 Live view: Prometheus <http://localhost:9090>, Grafana <http://localhost:3000> (Explore, no login).
 
-SUT endpoints: `GET /io`, `GET /cpu`, `GET /diag/thread`, `GET /actuator/health`, `GET /actuator/prometheus`.
+SUT endpoints: `GET /io`, `GET /cpu`, `GET /diag/thread` on port 8080; `GET /actuator/health`, `GET /actuator/prometheus` on the management port 8081 (D20).
 Environment: `UPSTREAM_URL`, `IO_DELAY_MS` (100), `UPSTREAM_TIMEOUT` (5s), `BCRYPT_COST` (10), `JAVA_OPTS` (empty). See `docs/DECISIONS.md`.
 
 ## Measurement runs
@@ -64,6 +64,14 @@ python runner/run_matrix.py --only s2-cpu/virtual --set tests.s2-cpu.params.FLOO
 python runner/contract_test.py                                  # identical responses from the 3 models (E6)
 python runner/run_matrix.py --config runner/smoke.yaml --kind smoke --only 's*'                       # 12 x 30 s
 python runner/run_matrix.py --config runner/smoke.yaml --kind smoke --label capacity --only 'cap-*'   # k6 / fake API limits
+```
+
+Analysis (output in `analysis/output/<series>/`, never in `results/`):
+
+```sh
+python analysis/s1_steps.py results/<series>       # S1 per-step table and saturation point (D21)
+python analysis/s2_phases.py results/<series>      # S2 per-phase table, time to failure / recovery (D21, D22)
+python analysis/variability.py results/<series>    # spread of the key results across repetitions
 ```
 
 On Windows, if image builds fail with `docker-credential-desktop not found`, reload the system `PATH` in the shell first.

@@ -49,8 +49,10 @@ services:
       JAVA_OPTS: ${JAVA_OPTS:-}
     ports:
       - "8080:8080"
+      # Actuator (health, metrics) on a separate port and server, outside the measured one (DECISIONS.md, D20).
+      - "8081:8081"
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/actuator/health"]
       interval: 2s
       timeout: 2s
       retries: 30

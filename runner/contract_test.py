@@ -22,7 +22,7 @@ from pathlib import Path
 from run_matrix import COMPOSE_FILE, RESULTS, compose, git_state, log, sh
 
 MODELS = ("platform", "virtual", "reactive")
-HOST, PORT = "127.0.0.1", 8080
+HOST, PORT, MANAGEMENT_PORT = "127.0.0.1", 8080, 8081
 
 # Expected responses of the measured endpoints and of the dependency-failure paths (API contract, plan section 4).
 EXPECTED = {
@@ -41,8 +41,8 @@ OVERRIDES = {
 }
 
 
-def get(path: str) -> dict:
-    conn = http.client.HTTPConnection(HOST, PORT, timeout=15)
+def get(path: str, port: int = PORT) -> dict:
+    conn = http.client.HTTPConnection(HOST, port, timeout=15)
     try:
         conn.request("GET", path)
         r = conn.getresponse()
@@ -79,8 +79,9 @@ def check_model(model: str, overrides: dict[str, str]) -> dict:
     get("/io"), get("/cpu")  # first calls initialise lazy beans and connection pools; not part of the contract
     out["io"] = get("/io")
     out["cpu"] = get("/cpu")
-    out["health"] = get("/actuator/health")
-    prom = get("/actuator/prometheus")
+    out["health"] = get("/actuator/health", MANAGEMENT_PORT)
+    prom = get("/actuator/prometheus", MANAGEMENT_PORT)
+    out["actuator_on_request_port_status"] = get("/actuator/prometheus")["status"]
     out["prometheus_has_model_tag"] = f'model="{model}"' in prom["body"]
     out["diag_thread"] = json.loads(get("/diag/thread")["body"])
 
@@ -140,6 +141,8 @@ def main() -> None:
         r = results[m]
         if r["health"]["status"] != 200:
             failures.append(f"health/{m}: status {r['health']['status']}")
+        if r["actuator_on_request_port_status"] != 404:
+            failures.append(f"actuator/{m}: served on the request port (status {r['actuator_on_request_port_status']})")
         if not r["prometheus_has_model_tag"]:
             failures.append(f"prometheus/{m}: no model=\"{m}\" tag")
         if not thread_kind_ok(m, r["diag_thread"]):

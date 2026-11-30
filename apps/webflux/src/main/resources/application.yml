@@ -18,6 +18,9 @@ app:
   upstream-max-connections: ${UPSTREAM_MAX_CONNECTIONS:10000}
 
 management:
+  # Same as MVC: Actuator on a separate port, outside the measured server (DECISIONS.md, D20).
+  server:
+    port: ${MANAGEMENT_PORT:8081}
   endpoints:
     web:
       exposure:

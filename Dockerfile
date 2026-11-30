@@ -25,5 +25,5 @@ ENV JVM_BASE_OPTS="-XX:+UseG1GC -XX:MaxRAMPercentage=75"
 # Per-run extras, e.g. -XX:+ExitOnOutOfMemoryError (open decision, DECISIONS.md, D6).
 ENV JAVA_OPTS=""
 
-EXPOSE 8080
+EXPOSE 8080 8081
 ENTRYPOINT ["sh", "-c", "exec java $JVM_BASE_OPTS $JAVA_OPTS -jar /app/app.jar"]

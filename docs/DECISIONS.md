@@ -191,6 +191,67 @@ Findings from the smoke series for E7:
 7. **Each phase needs `rate × worst latency` preallocated VUs**, including the `after` phase (post-flood backlog), otherwise k6 drops iterations.
 8. **SUT metrics have gaps under overload in the platform model.** The Prometheus scrape of `/actuator/prometheus` waits in the same 200-thread Tomcat pool and misses its 1 s timeout, so `sut_*` series are empty during the platform flood (e.g. 6 s gap in `011`). Client-side k6 metrics are unaffected. Options for E7: separate management port (own connector/thread pool), longer scrape timeout, or accept and document the gap.
 
+## D20. Pilot setup: fixed VU budgets, no raw CSV, relative drop limit, separate management port — accepted (2026-11-17)
+
+Four decisions taken with the user from the D19 findings, before the S1 pilot:
+1. **Fixed VU budget per test, identical for all models** (`PRE_VUS = MAX_VUS`), keep-alive kept. Every preallocated VU holds its own connection (D19 item 6), so the budget also fixes the number of connections to the SUT; it is recorded and described in the methodology. Rejected: a new connection per request (`noVUConnectionReuse`). The k6 container's ephemeral ports (~28 000) and TIME_WAIT (60 s) allow only ~470 new connections/s to one destination.
+2. **k6 raw CSV off** (`k6.raw_csv: false`). Per-window percentiles come from Prometheus native histograms, totals from the k6 summary (D19 item 2).
+3. **Dropped iterations: relative limit** `validation.max_dropped_fraction: 0.001` (0.1 % of planned iterations) instead of 0, because of the k6 phase-start artefact (D19 item 3). Tests with `dropped_check: per_step` (S1) skip the run-level check. There drops count only for steps up to and including the saturation step, checked in analysis. Past that step the SUT is degraded and k6 cannot keep the rate within a fixed budget by definition. `meta.json` records `dropped_fraction`.
+4. **Actuator on a separate management port** (`management.server.port: ${MANAGEMENT_PORT:8081}`) in MVC and WebFlux. Compose healthcheck and the Prometheus target use `sut:8081`. In MVC the management server is a separate Tomcat with its own thread pool. Scrapes therefore no longer queue behind the 200 request threads (D19 item 8) or take threads from the measured pool. Its connector does not report `tomcat_*` metrics, and the exported Tomcat queries are filtered to `name="http-nio-8080"` anyway. In WebFlux the management server runs on Reactor Netty's global loop resources, a second, practically idle event-loop group (the request server and the upstream client still share one group, D14). The D14 test now checks the invariant directly: the upstream client's response callback runs in the same loop group as the request server's `/diag/thread` (verified by mutation: without `runOn` it fails with `reactor-http-nio` ≠ `webflux-http-nio`). Tests and the contract test assert that `/actuator/*` returns 404 on the request port. Verified in Docker: `up{job="sut", instance="sut:8081"} = 1`, contract test passes.
+
+**bcrypt cost** (E7 item 1): cost 10 kept. In the smoke series `/cpu` at low load had p50 61–62 ms in all three models (`2026-11-17_smoke`, S1-CPU runs), inside the 50–100 ms target (plan section 4).
+
+**S1 pilot ranges** (exploration, 1 repetition): S1-IO 500→8000/s in steps of 500 (30 s per step, 3000 VUs); S1-CPU 30→100/s in steps of 5 (30 s per step, 1000 VUs). The expected platform saturation is ~2000/s on `/io` and ~65/s on `/cpu` (4 CPUs / 61 ms).
+
+**Per-step k6 summary** (after `2026-11-17_pilot-s1-explore`): rates rebuilt from 5 s Prometheus windows stay 1–2 % off at step edges, so `s1_baseline.js` declares always-passing thresholds on `http_reqs`, `http_req_failed` and `http_req_duration` tagged `stage:N`. k6 then keeps these submetrics and `k6_summary.json` holds exact per-step counts, error rates and percentiles. Prometheus stays the source for time series inside a step.
+
+## D21. S1 ranges, saturation point, S2 rates and VU budgets — accepted (2026-11-17)
+
+Taken by Claude on the user's instruction to make the E7 decisions overnight; to be reviewed by the user.
+
+**S1 exploration** (`2026-11-17_pilot-s1-explore`, 1 repetition, table `analysis/output/2026-11-17_pilot-s1-explore/s1_steps.csv`):
+- `/io`: platform holds 1500/s and saturates at 2000/s (200 threads / 100 ms); beyond that throughput stays at ~1950/s with p99 ~1.68 s and growing drops, no HTTP errors. Virtual holds 4000/s (p99 ~150 ms); from 4500/s SUT CPU ~0.9 and p99 2–4 s. Reactive holds 5500/s (p99 ~120 ms); from 6000/s p99 and drops grow, and the run was invalid (k6 CPU p95 358 % > 320 %). Above ~6000/s the harness, not the SUT, is the limit (consistent with D19).
+- `/cpu`: all three models hold 55/s; at 60/s SUT CPU reaches 0.99–1.0 and p99 1.5–2.3 s; from 70/s almost every request times out after 10 s.
+- `cpu/virtual`: `sut_inflight_requests` stays at ~3 under overload. Not yet explained; a candidate cause is that the active-request metric starts in a servlet filter, i.e. only once a virtual thread runs on a carrier, so requests waiting in the scheduler are not counted. To check before the analysis relies on it.
+
+**S1 ranges for the main series:** `/io` 500→6000/s in steps of 500 (12 steps); `/cpu` 30→75/s in steps of 5 (10 steps). 30 s per step, k6 request timeout 10 s unchanged. The `/io` upper end is the load generator limit; a model that does not saturate within it is reported as "≥ 6000/s, limited by the generator" (a stated limitation of the study).
+
+**Saturation point** (computed per run from the per-step k6 summary, D20): the highest step before the first step that violates any of
+1. achieved rate (2xx responses per second) < 95 % of the target rate (dropped iterations lower it, so they are covered),
+2. error rate (non-2xx incl. timeouts) > 1 %,
+3. p99 > 3 × the p99 of the first step.
+Resolution is one step (500/s, 5/s); the reported value is a lower bound of the true capacity.
+
+**S2 rates (absolute, shared by all models, D18):**
+- `/io`: normal 1000/s (half the platform capacity), flood 5000/s: 2.5 × platform, slightly above virtual, below reactive. A flood that also overloads reactive would need > 6000/s, beyond k6 on this laptop; this is a stated limitation.
+- `/cpu`: normal 25/s (~45 % of capacity), flood 120/s (~2.2 × capacity of every model).
+- Phases 60 s / 120 s / 180 s unchanged (checked in the S2 pilot; S2-CPU changed to 60 / 60 / 300 s in D22).
+
+**S2 VU budgets and drops** (fixed, `PRE_VUS = MAX_VUS`, D20):
+- `/io`: flood 5000 VUs, before/after 1500 VUs each. 5000 + 2 × 1500 = 8000 < Tomcat `max-connections` 8192, so idle k6 connections cannot push Tomcat into its accept queue (D19 item 6). A fully open flood would need rate × timeout = 50000 VUs (D19 item 5). With a fixed budget, iterations k6 cannot start because all VUs wait on slow responses are dropped. In flood and after they are an outcome: counted as unserved requests (availability = 2xx / (sent + dropped)), not a validity failure.
+- `/cpu`: flood 1500 VUs ≥ 120/s × 10 s, before/after 300 VUs ≥ 25/s × 10 s: a fully open model, so overload shows as timeouts, not drops.
+- Validity (`dropped_check: before_phase`): only the before phase must stay within `max_dropped_fraction` (0.1 %). `s2_flood.js` declares always-passing per-phase thresholds, so `k6_summary.json` carries per-phase iterations, dropped iterations, error rate and p99, and `meta.json` gets `k6_result.phases`. Checked in `2026-11-17_dev-phase-thresholds`.
+
+**OOM behaviour (D6):** default kept (no `ExitOnOutOfMemoryError`) for the S2 pilot; final decision from the heap data of that pilot.
+
+## D22. S2 pilot: management server on platform threads, virtual-thread queue metric, S2-CPU phases, OOM — accepted (2026-11-17)
+
+Taken by Claude overnight on the user's instruction; to be reviewed by the user.
+
+**S2 exploration** (`2026-11-17_pilot-s2-explore`, 1 repetition, all 6 runs valid; tables `analysis/output/2026-11-17_pilot-s2-explore/s2_phases.csv`, `s2_resilience.csv`, from `analysis/s2_phases.py`):
+- S2-IO (flood 5000/s): reactive absorbs the flood (flood p99 130 ms, availability 100 %, no degraded stretch). Platform: availability 39.9 % in the flood (360 607 dropped iterations, p99 2.66 s), recovery ~8 s after the flood. Virtual: availability 97.3 % (16 199 dropped, p99 4.3 s), heap up to 746 MB of the 768 MB maximum (75 % of 1 GB), recovery within the first seconds.
+- S2-CPU (flood 120/s for 120 s): all models time out ~92 % of flood requests. Reactive recovers ~21 s after the flood. Platform and virtual serve **no** request successfully during the whole 180 s after phase (availability 0 %). MVC keeps computing bcrypt for requests the client has already abandoned (timeout 10 s), so a backlog of ~13 000 requests drains at capacity minus the after-phase rate (~55 − 25 = 30/s). Reactive drops the work of cancelled requests. This is the main H3 contrast so far.
+
+**S2-CPU phases → 60 s / 60 s / 300 s** (S2-IO keeps 60 / 120 / 180). With a 120 s flood the MVC backlog needs ~7 min to drain, longer than the after phase, so "not recovered" could not be told apart from a metastable failure. A 60 s flood halves the backlog (~3 900 requests, expected drain ~2 min) and a 300 s after phase leaves room to observe it. The flood is still 2.2 × capacity. Runtime +60 s per S2-CPU run.
+
+**Management server on platform threads in the `virtual` profile.** `spring.threads.virtual.enabled` also gives the management Tomcat (D20) a virtual-thread executor. In `s1-cpu/virtual` the scrapes waited in the virtual-thread scheduler behind bcrypt requests: 292 s of missing SUT metrics, longest gap 75 s (platform: 49 s, max 7 s, from 200 runnable threads on 4 CPUs; reactive and all `/io` runs: none). `pl.agh.jcmc.mvcmanagement.ManagementServerConfig` (a child-context `@ManagementContextConfiguration`, outside the component-scanned package) resets the management connector's executor, so Tomcat creates its own platform-thread pool. Test `VirtualProfileTest.managementServerRunsOnPlatformThreads` (verified by mutation). Check run `2026-11-17_dev-mgmt-platform-threads` (virtual, `/cpu` flood, SUT CPU 1.0): 0 gaps. The request server is unchanged; contract test passes.
+
+**Virtual-thread scheduler metrics.** The active-request metric starts only when a request's virtual thread is mounted, so under CPU overload `sut_inflight_requests` stayed at 3–4 in the virtual model while hundreds of requests waited. New gauges `jvm.threads.virtual.queued` / `jvm.threads.virtual.mounted` from `jdk.management.VirtualThreadSchedulerMXBean` (JDK 24+), registered in both MVC profiles, exported as `sut_vt_queued` / `sut_vt_mounted`. In the check run the queue reached 581.
+
+**OOM behaviour (closes D6):** no `ExitOnOutOfMemoryError`. Virtual reached 97 % of its heap in the S2-IO flood without an OOM. If it happens, how the JVM degrades is part of H3, and container state (`OOMKilled`, `Running`) is recorded per run.
+
+**k6 per-phase p99** query `k6_p99_by_phase` added, so the after-phase p99 excludes the flood's last slow responses.
+
 ## Open
-- S2 rate values, phase lengths, k6 VU budgets, OOM behaviour (D6) — calibrate in the pilot (E7).
+- (none)
 - From D19: raw CSV on/off, rule for dropped iterations at phase start, harness tail vs S1-IO threshold, flood rate × timeout vs k6 VU capacity, connection count set by k6 VU budgets vs Tomcat `max-connections`, per-phase VU preallocation, SUT scrape gaps in the platform model.

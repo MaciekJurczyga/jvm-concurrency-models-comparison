@@ -26,6 +26,10 @@ app:
   bcrypt-cost: ${BCRYPT_COST:10}
 
 management:
+  # Actuator on its own port = its own connector and thread pool, so Prometheus scrapes neither wait behind
+  # the 200 request threads during a flood nor take threads from the measured pool (DECISIONS.md, D20).
+  server:
+    port: ${MANAGEMENT_PORT:8081}
   endpoints:
     web:
       exposure:

@@ -5,6 +5,7 @@ import static pl.agh.jcmc.mvc.HttpTestSupport.get;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalManagementPort;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
@@ -25,6 +26,9 @@ class PlatformProfileTest {
 
     @LocalServerPort
     int port;
+
+    @LocalManagementPort
+    int managementPort;
 
     @Test
     void ioCallsUpstreamWithConfiguredDelay() {
@@ -55,7 +59,7 @@ class PlatformProfileTest {
     @Test
     void exposesPrometheusMetricsWithModelTag() {
         get(port, "/cpu");
-        String body = get(port, "/actuator/prometheus").getBody();
+        String body = get(managementPort, "/actuator/prometheus").getBody();
 
         assertThat(body)
                 .contains("tomcat_threads_busy_threads")
@@ -65,6 +69,13 @@ class PlatformProfileTest {
 
     @Test
     void healthIsUp() {
-        assertThat(get(port, "/actuator/health").getBody()).contains("\"UP\"");
+        assertThat(get(managementPort, "/actuator/health").getBody()).contains("\"UP\"");
+    }
+
+    // Actuator lives only on the management port, outside the measured connector (DECISIONS.md, D20).
+    @Test
+    void actuatorIsNotServedOnRequestPort() {
+        assertThat(managementPort).isNotEqualTo(port);
+        assertThat(get(port, "/actuator/prometheus").getStatusCode().value()).isEqualTo(404);
     }
 }

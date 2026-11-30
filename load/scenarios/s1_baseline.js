@@ -21,8 +21,19 @@ const stages = levels.flatMap((r) => [
   { duration: `${STEP_DURATION_S}s`, target: r },
 ]);
 
+// Always-passing thresholds only make k6 keep per-step submetrics, so summary.json has exact per-step counts and
+// percentiles instead of values rebuilt from 5 s Prometheus windows (DECISIONS.md, D20).
+const thresholds = {};
+levels.forEach((_, i) => {
+  const s = `stage:${i + 1}`;
+  thresholds[`http_reqs{${s}}`] = ['count>=0'];
+  thresholds[`http_req_failed{${s}}`] = ['rate>=0'];
+  thresholds[`http_req_duration{${s}}`] = ['max>=0'];
+});
+
 export const options = {
   ...commonOptions,
+  thresholds,
   scenarios: {
     baseline: {
       // Open model: arrivals do not slow down when the server does (coordinated omission, plan section 5).

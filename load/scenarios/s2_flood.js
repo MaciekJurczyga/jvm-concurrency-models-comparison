@@ -34,8 +34,22 @@ function phase(name, rate, startS, durationS, preVUs, maxVUs) {
   };
 }
 
+const PHASES = ['before', 'flood', 'after'];
+
+// Always-passing thresholds only make k6 keep per-phase submetrics in summary.json, including dropped iterations
+// per phase, which the runner's validity check reads for the before phase (DECISIONS.md, D21).
+const thresholds = {};
+PHASES.forEach((p) => {
+  thresholds[`http_reqs{phase:${p}}`] = ['count>=0'];
+  thresholds[`http_req_failed{phase:${p}}`] = ['rate>=0'];
+  thresholds[`http_req_duration{phase:${p}}`] = ['max>=0'];
+  thresholds[`iterations{scenario:${p}}`] = ['count>=0'];
+  thresholds[`dropped_iterations{scenario:${p}}`] = ['count>=0'];
+});
+
 export const options = {
   ...commonOptions,
+  thresholds,
   scenarios: {
     before: phase('before', NORMAL_RATE, 0, BEFORE_S, NORMAL_PRE_VUS, NORMAL_MAX_VUS),
     flood: phase('flood', FLOOD_RATE, BEFORE_S, FLOOD_S, PRE_VUS, MAX_VUS),
