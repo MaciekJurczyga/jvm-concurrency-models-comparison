@@ -1,0 +1,20 @@
+global:
+  scrape_interval: 1s
+  scrape_timeout: 1s
+  evaluation_interval: 1s
+
+# Same job names as infra/prometheus/prometheus.yml, so the runner's queries work unchanged.
+scrape_configs:
+  - job_name: sut
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["jcmc-sut:8081"]
+
+  - job_name: fake-api
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["localhost:8080"]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

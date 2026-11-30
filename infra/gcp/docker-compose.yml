@@ -1,0 +1,108 @@
+name: jcmc
+
+# GCP variant of infra/docker-compose.yml: same images and app settings, services spread over three VMs (DECISIONS.md, D23).
+# Each service runs only on its own VM; the runner targets the right Docker daemon per service (runner/gcp.yaml):
+#   jcmc-sut: sut | jcmc-dep: fake-api, prometheus, grafana | jcmc-load: k6
+# Host networking everywhere: no Docker NAT between k6 and the SUT, and VM hostnames resolve through GCE internal DNS.
+
+x-nofile: &nofile
+  # Explicit, because Docker Engine on Linux defaults to a much lower soft limit than Docker Desktop (1048576).
+  ulimits:
+    nofile: {soft: 1048576, hard: 1048576}
+
+services:
+  fake-api:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        MODULE: fake-api
+    image: jcmc/fake-api:dev
+    network_mode: host
+    # n2-standard-8 (SMT on): vCPU n and n+4 are hyperthread siblings (checked by bootstrap.sh with lscpu -e),
+    # so the fake API gets 3 whole cores and Prometheus/Grafana/runner the fourth.
+    cpuset: "0-2,4-6"
+    <<: *nofile
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+      start_period: 5s
+
+  # No cpuset: the SUT VM has exactly 4 physical cores (SMT off) and runs nothing else (DECISIONS.md, D23).
+  # No restart policy: an automatic restart would distort time-to-recovery (DECISIONS.md, D6).
+  sut:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        MODULE: ${SUT_MODULE:-none}
+    image: jcmc/${SUT_MODULE:-none}:dev
+    network_mode: host
+    mem_limit: 1g
+    <<: *nofile
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SUT_SPRING_PROFILE:-}
+      UPSTREAM_URL: http://jcmc-dep:8080
+      IO_DELAY_MS: "100"
+      UPSTREAM_TIMEOUT: 5s
+      BCRYPT_COST: "10"
+      JAVA_OPTS: ${JAVA_OPTS:-}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/actuator/health"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+      start_period: 5s
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    network_mode: host
+    cpuset: "3,7"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-remote-write-receiver
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  grafana:
+    image: grafana/grafana:13.3.1
+    network_mode: host
+    cpuset: "3,7"
+    environment:
+      # Loopback only: reached through an SSH tunnel (README.md), never from outside the VM.
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+
+  # The k6 container has no results mount: the runner copies the summary out of the stopped container (docker cp),
+  # which works the same for a local and a remote Docker daemon.
+  k6:
+    image: grafana/k6:2.4.0
+    profiles: [tools]
+    network_mode: host
+    <<: *nofile
+    environment:
+      BASE_URL: http://jcmc-sut:8080
+      K6_PROMETHEUS_RW_SERVER_URL: http://jcmc-dep:9090/api/v1/write
+      K6_PROMETHEUS_RW_TREND_AS_NATIVE_HISTOGRAM: "true"
+      K6_PROMETHEUS_RW_PUSH_INTERVAL: 1s
+    volumes:
+      # Resolved on the runner's VM and used on jcmc-load: the repo sits at /opt/jcmc on every VM (sync.sh).
+      - ../../load:/load:ro
+
+volumes:
+  prometheus-data:

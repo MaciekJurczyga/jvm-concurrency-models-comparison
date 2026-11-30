@@ -1,0 +1,35 @@
+# GCP capacity checks (as E6, D19): k6 on jcmc-load straight at the fake API on jcmc-dep, no SUT (model "none").
+# Goal: the harness, not the SUT, must hold the rates needed to saturate the reactive model on /io (~12-15k req/s,
+# DECISIONS.md, D23), and k6 should hold a fully open /io flood (rate x timeout VUs), which the laptop could not (D21).
+#   python3 runner/run_matrix.py --config runner/gcp-capacity.yaml --kind smoke --label gcp-capacity --only 'cap-*'
+extends: gcp.yaml
+
+reps: 1
+cooldown_s: 10
+
+tests:
+  cap-fakeapi-r10000: &cap_fakeapi
+    models: [none]
+    script: warmup.js
+    base_url: http://jcmc-dep:8080
+    endpoint: /delay?ms=100
+    warmup: {rate: 2000, duration_s: 15}
+    params: {RATE: 10000, DURATION_S: 30, PRE_VUS: 2500, MAX_VUS: 10000}
+    # 100 ms delay + 20 ms tolerance, as on the laptop (smoke.yaml).
+    expect: {p99_max_ms: 120, failed_rate_max: 0}
+  cap-fakeapi-r15000:
+    <<: *cap_fakeapi
+    params: {RATE: 15000, DURATION_S: 30, PRE_VUS: 3750, MAX_VUS: 15000}
+  cap-fakeapi-r20000:
+    <<: *cap_fakeapi
+    params: {RATE: 20000, DURATION_S: 30, PRE_VUS: 5000, MAX_VUS: 20000}
+  # A fully open S2-IO flood needs rate x timeout = 5000 x 10 s = 50000 VUs (D21); 4000 req/s on a 9 s response
+  # keeps 36000 requests in flight.
+  cap-k6-vus40000:
+    models: [none]
+    script: warmup.js
+    base_url: http://jcmc-dep:8080
+    endpoint: /delay?ms=9000
+    warmup: null
+    params: {RATE: 4000, DURATION_S: 30, PRE_VUS: 40000, MAX_VUS: 40000}
+    expect: {p99_max_ms: 9200, failed_rate_max: 0}

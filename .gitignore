@@ -22,3 +22,10 @@ results/**/k6_raw*.csv
 # Development series are never analysed (results/README.md)
 results/*_dev/
 results/*_dev-*/
+
+# Terraform (infra/gcp): local state holds the runner SSH key; the provider lock file stays in git
+infra/gcp/.terraform/
+infra/gcp/*.tfstate
+infra/gcp/*.tfstate.*
+infra/gcp/.generated/
+infra/gcp/tfplan

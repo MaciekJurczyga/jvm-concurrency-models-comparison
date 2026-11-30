@@ -1,0 +1,15 @@
+# GCP environment (DECISIONS.md, D23): only differences from experiments.yaml (deep merge).
+# Runs on jcmc-dep, which hosts the fake API and Prometheus; the SUT and k6 are driven over SSH Docker contexts
+# created by infra/gcp/bootstrap.sh.
+#   python3 runner/run_matrix.py --config runner/gcp.yaml --kind pilot --label gcp-s1 --only 's1-*'
+# S1 ranges and S2 rates are still the laptop values (D21) and are recalibrated in the GCP pilot.
+extends: experiments.yaml
+
+infra:
+  compose_file: infra/gcp/docker-compose.yml
+  contexts: {sut: jcmc-sut, dep: null, load: jcmc-load}
+  prometheus_url: http://127.0.0.1:9090
+
+validation:
+  # k6 has the whole jcmc-load VM (16 vCPUs): 1280 % = 80 % of its CPUs (plan section 3).
+  k6_cpu_p95_max_pct: 1280
